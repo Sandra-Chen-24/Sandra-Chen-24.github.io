@@ -66,3 +66,33 @@ categories = ["cert-manager"]
 
 # 檢查憑證包含哪些 Domain
 openssl x509 -in vgtpwsn.shop-crt.pem -noout -text | grep -A2 "Subject Alternative Name"
+
+# 在 VM 安裝 certbot
+
+```text
+# 情況：機器上沒有 Web Server（獨立申請證書）
+# 安裝 certbot
+sudo apt update
+sudo apt install -y certbot
+
+# 請確保 Port 80 沒有被其他程式佔用，且 GCP/雲端防火牆有放行 Port 80
+## Firewall：確認有一條允許 TCP: 80 且 Source IP 為 0.0.0.0/0 的規則
+## 主機內部防火牆 (UFW)
+sudo ufw status
+👉 Status: active：有安裝，且防火牆正在運作中。
+-> 執行指令開放 Port 80：sudo ufw allow 80/tcp
+👉 Status: inactive：有安裝，但防火牆目前停用中（不會擋任何 Port）。
+👉 sudo: ufw: command not found：系統中完全沒有安裝 ufw
+
+## 在 VM 起一個 Server [Ctrl + C 終止]
+sudo python3 -m http.server 80
+在本地執行：
+curl -I http://aaa.bbb.com
+-> HTTP/1.0 200 OK：代表 Port 80 通暢
+
+# 執行獨立驗證申請
+sudo certbot certonly --standalone -d aaa.bbb.com -m your-email@example.com
+
+# 查看該 pem 檔案的有效期限
+sudo openssl x509 -enddate -noout -in /etc/letsencrypt/live/aaa.bbb.com/fullchain.pem
+```
