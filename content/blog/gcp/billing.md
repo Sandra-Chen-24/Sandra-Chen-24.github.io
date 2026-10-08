@@ -35,7 +35,16 @@ categories = ["gcp"]
 
 
 ⚠️ 看到 VM 有噴 jsonPayload.message=~" rsyslogd" [Redis & Gitlab]
-df -h # 檢查硬碟容量
+df -h # 檢查硬碟容量 [使用的是 1024 進位]
+lsblk # 檢查硬碟容量 [使用的是 1000 進位]
+sudo docker system df # 檢查 Docker 空間佔用總覽
+```text
+TYPE            TOTAL     ACTIVE    SIZE      RECLAIMABLE
+Images          98        2         50.93GB   47.04GB (92%) -> 刪除 Tag 顯示為 <none>:<none> 的無用碎片 sudo docker image prune -f
+Containers      3         3         3.188MB   0B (0%)
+Local Volumes   181       2         1.623GB   1.623GB (100%)
+Build Cache     0         0         0B        0B
+```
 👉 抓出硬碟空間被什麼大檔案吃掉了
 sudo du -sh /var/log/* | sort -rh | head -n 10
 👉 889M /var/log/journal [這是 Linux 系統內建 systemd-journald 儲存二進位日誌的地方]
