@@ -44,7 +44,28 @@ order_id,created_at
 order_id,brand_id,user_id -> ❌ 多餘設定
 ```
 
+## 注意 field 型態 [user_id 為 varchar]
 
+```text
+👉 搜尋條件 user_id = "111" [符合 field 型態]
+1	SIMPLE	MainWagers	p202610a	range	PRIMARY,PlayerID,RefID,IX_GameIDPlayerIDAddDate,IX_AddDate,IX_WagerIDGameIDPlayerID,IX_GameIDPlayerID	IX_GameIDPlayerIDAddDate	86	NULL	275	27.10	Using index condition; Using where; Backward index scan
+
+type：range（範圍掃描）
+索引長度 (key_len)：86（三欄全用：game_id + player_id + created_at）
+預估掃描列數 (rows)：275 筆
+過濾比例 (filtered)：27.10%
+排序機制 (Extra)：Backward index scan（直接利用索引倒序讀取）
+
+
+👉 搜尋條件 user_id = 111 [不符合 field 型態]
+1	SIMPLE	MainWagers	p202610a	ref	PRIMARY,PlayerID,RefID,IX_GameIDPlayerIDAddDate,IX_AddDate,IX_WagerIDGameIDPlayerID,IX_GameIDPlayerID	IX_GameIDPlayerIDAddDate	4	const	8779974	0.40	Using index condition; Using where; Using filesort
+
+type：ref（等值比對，極高效率）
+索引長度 (key_len)：4（僅用到最左邊的 game_id）
+預估掃描列數 (rows)：8,779,974 筆
+過濾比例 (filtered)：0.40%
+排序機制 (Extra)：Using filesort（記憶體/磁碟臨時表硬排序）
+```
 
 
 

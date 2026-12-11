@@ -8,6 +8,24 @@ categories = ["DB"]
 +++
 
 ## ❓ 完全複製一模一樣的整張大表（包含所有分區與資料）
+💡 同座 DB
+👉 用指令 [比用 LOAD DATA LOCAL INFILE 快 10 倍 ⚠️ 但記得切時間，不然資料量太大表會鎖死 (每次最多大概 60 萬筆就好)]
+INSERT INTO ${table_name}_TestPartitions SELECT * FROM ${table_name} WHERE DATE(created_at) = "2026-03-26";
+⭐ 比較表有沒有 index 寫入速度
+-- with index / without index [6467685 筆資料]
+--  88s / 47s  -> 833567
+-- 183s / 55s  -> 1000931
+-- 105s / 36s  -> 658672
+-- 157s / 44s  -> 814925
+-- 145s / 35s  -> 656903
+-- 148s / 34s  -> 647266
+-- 175s / 36s  -> 652681
+-- 135s / 44s  -> 605833
+-- 170s / 237s -> 596907
+-- total 1276s / 568s + 2hr 7mins [add index]
+
+
+💡 不同座 DB
 👉 最快的方法是直接複製硬碟上的 .ibd 實體檔案 [還沒試過]
 
 ```text
@@ -57,9 +75,160 @@ IGNORE 1 LINES                  -- 🎯 跳過第一行（通常第一行是標�
 (col1, col2, col3);             -- 🎯 對應資料表的實體欄位順序（選填）
 ```
 
-## 用指令
-INSERT INTO ${table_name}_TestPartitions SELECT * FROM ${table_name} WHERE DATE(created_at) = "2026-03-26";
+🎯🎯🎯 直接管道串流匯入目標 DB (Pipe 寫法)
+mysql -h <來源_DB_IP> -P 3306 -u <帳號> -p --quick --skip-column-names \
+  -e "SELECT * FROM source_db.MainWagers WHERE id BETWEEN 1 AND 5000000" \
+  | mysql -h <目標_DB_IP> -P 3306 -u <帳號> -p --local-infile target_db \
+  -e "LOAD DATA LOCAL INFILE '/dev/stdin' INTO TABLE MainWagers FIELDS TERMINATED BY '\t' LINES TERMINATED BY '\n';"
+💡 [表格已建立 partition 跟 index]
+✅ 小量(1萬筆)批次寫入100萬筆:  1086 s [~ 18 mins]
+💡 [表格已建立 partition 未建立 index]
+✅ 1 萬筆：輸出+寫入 ~ 10 s [加上 order by 小量多次寫入 10 萬筆 ~ 2 mins]
+✅ 10 萬筆：輸出+寫入 ~ 2 mins [加上 order by 變超久]
+✅ 100 萬筆：輸出+寫入 ~ 33 mins [❗❗❗❗33mins 沒寫完中斷 0 筆...]
+✅ 小量(1萬筆)批次寫入100萬筆: 1208 s [~ 20 mins] ⚠️ 加 index 190 s, RENAME TABLE 1 s
+✨✨✨✨✨✨✨
+-- 查看所有正在運行或卡住的交易（特別注意 trx_state 與 trx_rows_locked）
+SELECT trx_id, trx_mysql_thread_id, trx_state, trx_started, trx_rows_locked, trx_query
+FROM information_schema.INNODB_TRX;
+-- 刪除卡住的連線
+KILL ${trx_mysql_thread_id};
+✨✨✨✨✨
+
+👉 mysqldump
+## 步驟 1：匯出並即時壓縮（在本地 Terminal 執行）
+mysqldump -h <來源_DB_IP> -P 3306 -u <帳號> -p \
+  --set-gtid-purged=OFF \
+  --skip-add-drop-table \ ❗ 否則有同名表會直接刪除，因為有[DROP TABLE IF EXISTS]
+  --no-create-info \ ❗ 不要有[CREATE TABLE]
+  --single-transaction \
+  --quick \
+  --default-character-set=utf8mb4 \
+  <資料庫名稱> MainWagers | gzip > ~/Desktop/MainWagers.sql.gz
+✅ 執行 ls -lh ~/Desktop/MainWagers.sql.gz，應看到非 0 的檔案大小
+
+❓ 如果想導出 100 萬筆作為測試且更改表名稱
+time (mysqldump -h <來源_DB_IP> -P 3306 -u <帳號> -p \
+  --set-gtid-purged=OFF \
+  --skip-add-drop-table \
+  --single-transaction \
+  --quick \
+  --where="1=1 LIMIT 1000000" \
+  <來源_DB> MainWagers_TestPartitions \
+  | sed 's/MainWagers_TestPartitions/MainWagers_NewName/g' \
+  | gzip > ~/Desktop/MainWagers_1M_sample.sql.gz)
+
+🚀 先檢查內容：zgrep -i "DROP TABLE" ~/Desktop/MainWagers_2_sample.sql.gz
+🚀 管道分頁瀏覽（可上下滾動、按 / 關鍵字搜尋）：zless ~/Desktop/MainWagers_2_sample.sql.gz
+[Space / PageDown：下一頁, b / PageUp：上一頁, /MainWagers + Enter：搜尋 MainWagers 關鍵字, q：離開預覽]
+✅ 1 萬筆：輸出 1-2 mins [576K], 寫入 1-2 mins
+✅ 10 萬筆：輸出 1-2 mins [6.1M], 寫入 ~ 13 mins
+✅ 100 萬筆：輸出 ~ 9 mins [55M]
+
+## 步驟 2：在目標 DB 建立對應的 Database（若尚未建立）
+mysql -h <目標_DB_IP> -u <帳號> -p -e "CREATE DATABASE IF NOT EXISTS <目標_資料庫名稱>;"
+
+## 步驟 3：解壓縮並串流匯入目標 DB
+gunzip < ~/Desktop/MainWagers.sql.gz | mysql -h <目標_DB_IP> -u <帳號> -p <目標_資料庫名稱>
+
+🎯🎯🎯 直接管道串流匯入目標 DB (Pipe 寫法)[先建立 ~/.my.cnf 設定檔]
+mysqldump -h <來源_DB_IP> \
+  --set-gtid-purged=OFF \
+  --skip-add-drop-table \
+  --single-transaction \
+  --quick \
+  --where="1=1 LIMIT 100000" \
+  <來源_DB_名稱> MainWagers \
+  | sed 's/`MainWagers`/`MainWagers_TestBulkImport`/g' \
+| mysql -h <目標_DB_IP> <目標_DB_名稱>
+💡 [表格已建立 partition 跟 index]
+✅ 1 萬筆：輸出+寫入 ~ 1 min
+✅ 10 萬筆：輸出+寫入 ~ 7 mins
+✅ 100 萬筆：輸出+寫入 ~ 42 mins 還沒好 [只有寫 639077 筆]💀💀💀
+💡 [表格已建立 partition 未建立 index]
+✅ 1 萬筆：輸出+寫入 ~ 2 min
+✅ 10 萬筆：輸出+寫入 ~ 7 mins, 加 index ~ 15 s
+⭐ 這個方式表有沒有 index 寫入速度差別不大
+
+‼️‼️‼️‼️ 移除非 PRIMARY 的 index ‼️‼️‼️‼️ 
+SELECT 
+    CONCAT('ALTER TABLE `', TABLE_SCHEMA, '`.`', TABLE_NAME, '` DROP INDEX `', INDEX_NAME, '`;') AS drop_index_script
+FROM information_schema.STATISTICS
+WHERE TABLE_SCHEMA = '你的資料庫名稱'
+  AND TABLE_NAME = 'TestBulkImport'
+  AND INDEX_NAME != 'PRIMARY'
+GROUP BY TABLE_SCHEMA, TABLE_NAME, INDEX_NAME;
+
+‼️‼️‼️‼️ 加 index ‼️‼️‼️‼️ 
+ALTER TABLE `sss`.`TestBulkImport`
+  ADD INDEX `idx_game_player` (`game_id`, `player_id`),
+  ADD INDEX `idx_created_at` (`created_at`);
+
+‼️‼️‼️‼️‼️‼️‼️‼️‼️‼️‼️‼️‼️‼️
+mysqldump: [Warning] Using a password on the command line interface can be insecure.
+mysql: [Warning] Using a password on the command line interface can be insecure.
+💡 為什麼會出現這個警告？
+MySQL Client 會有這個保護機制，是因為當你在 Command Line 直接寫入 -pMyPassword 時：
+👉 指令會被記錄在 Shell 歷史中（例如 ~/.zsh_history），任何能接觸你電腦的人都能查到密碼
+👉 其他使用者可透過 ps aux 查看到：在作業系統的行程列表（Process List）中，密碼會以明文呈現
+
+🛠️ 如何消除警告並提高安全性
+步驟 1：建立 ~/.my.cnf 設定檔
+cat << 'EOF' > ~/.my.cnf
+[client]
+user = aaa
+password = 你的實際密碼
+EOF
+
+步驟 2：設定安全存取權限（關鍵）
+chmod 600 ~/.my.cnf
+
+步驟 3：簡化後的執行指令
+mysqldump -h <目標_DB_IP> -P 3306 \
+  --set-gtid-purged=OFF \
+  --skip-add-drop-table \
+  --single-transaction \
+  --quick \
+  --where="1=1 LIMIT 100000" \
+  <來源_DB_名稱> MainWagers \
+  | sed 's/`TestPartitions`/`TestBulkImport`/g' \
+  | mysql -h <目標_DB_IP> -P 3306 <目標_DB_名稱>
+‼️‼️‼️‼️‼️‼️‼️‼️‼️‼️‼️‼️‼️‼️
+
+```text
+# 1. 在來源庫（或透過 Client）導出 CSV 檔 (可按 ID 分區間導出)
+mysql -h source_host -u user -p -e "SELECT * FROM source_db.MainWagers WHERE id BETWEEN 1 AND 5000000" > /tmp/wagers_1.csv
+mysql -h source_host -u user -p -e "SELECT * FROM source_db.MainWagers WHERE id BETWEEN 5000001 AND 10000000" > /tmp/wagers_2.csv
+
+# 2. 在目標庫載入 CSV（速度遠比 INSERT 快 10 倍以上）
+mysql -h target_host -u user -p target_db -e "LOAD DATA LOCAL INFILE '/tmp/wagers_1.csv' INTO TABLE MainWagers;"
+mysql -h target_host -u user -p target_db -e "LOAD DATA LOCAL INFILE '/tmp/wagers_2.csv' INTO TABLE MainWagers;"
 ```
+
+## 資料表大小
+✨ 查詢單一資料表總大小
+SELECT 
+    table_name AS `Table`,
+    ROUND(table_rows / 1000000, 2) AS `Estimated_Rows_Millions`,
+    ROUND(data_length / 1024 / 1024 / 1024, 2) AS `Data_Size_GB`,
+    ROUND(index_length / 1024 / 1024 / 1024, 2) AS `Index_Size_GB`,
+    ROUND((data_length + index_length) / 1024 / 1024 / 1024, 2) AS `Total_Size_GB`,
+    ROUND(data_free / 1024 / 1024 / 1024, 2) AS `Unused_Space_Fragmentation_GB`
+FROM information_schema.TABLES
+WHERE table_schema = '你的資料庫名稱' 
+  AND table_name = 'MainWagers';
+
+✨ 若資料表已啟用 Partition（按分區查看大小
+SELECT 
+    partition_name AS Partition_Name,
+    table_rows AS Estimated_Rows,
+    ROUND(data_length / 1024 / 1024, 2) AS `Data_MB`,
+    ROUND(index_length / 1024 / 1024, 2) AS `Index_MB`,
+    ROUND((data_length + index_length) / 1024 / 1024, 2) AS `Total_MB`
+FROM information_schema.PARTITIONS
+WHERE table_schema = '你的資料庫名稱' 
+  AND table_name = 'MainWagers'
+ORDER BY partition_name DESC;
 
 ## Partition
 ❓切完可以還原嗎
@@ -278,3 +447,86 @@ FROM information_schema.EVENTS
 WHERE EVENT_SCHEMA = DATABASE();
 
 DROP EVENT IF EXISTS event_name;
+
+
+## 大表建立 partition 建議流程 & 注意事項
+
+```text
+# 風險控制
+1. 磁碟空間必須足夠:
+MySQL 在執行大表結構變更或資料轉移時，會同時存在「舊表」與「新表」
+👉 確保 Cloud SQL 磁碟剩餘空間至少有該表大小的 2 到 2.5 倍
+
+2. 避免使用 ALTER TABLE ... PARTITION BY 直接轉化
+原因： 這會產生 Exclusive Metadata Lock，導致該表所有讀寫請求卡死（Lock Wait Timeout），且在中途失敗時 Rolling back 會耗費極長時間
+推薦作法： 採用影子表切換法 (Shadow Table Method)
+✨✨✨ 影子表切換法 (Shadow Table Method) ✨✨✨
+[舊表 MainWagers] --------------> 寫入同步 (雙寫/Triggers)
+                                     │
+                                     ▼
+[新表 MainWagers_new (已 Partition)] ◄--- 歷史資料批次追補 (Batch Migration)
+
+🎯 Step 1: 建立新的 Partition 影子表 (MainWagers_new)
+🎯 Step 2: 離線演練 — 歷史數據批次倒資料 (Chunk Batching)
+千萬不要用一次性 INSERT INTO ... SELECT，這會卡死 Buffer Pool 並鎖死舊表。請寫腳本按時間或 ID 區間分批倒入（如每次 5 萬筆）:
+✨✨✨✨✨
+INSERT INTO MainWagers_new 
+SELECT * FROM MainWagers 
+WHERE id BETWEEN 1 AND 50000;
+# sleep 0.1s 避免 Buffer Pool 鎖定與 IOPS 衝高
+✨✨✨✨✨
+🎯 Step 3: 在測試環境進行正式演練
+👉 壓測歷史搬移時間： 記錄 6,000 萬筆資料分批搬移共需要幾小時（估算 I/O 與 CPU 消耗）
+👉 測試切換時間與短暫鎖定（Atomic RENAME）
+❗這個操作是原子性的（Atomic），毫秒級完成，應用程式幾乎無感
+✨✨✨✨✨
+RENAME TABLE MainWagers TO MainWagers_old, MainWagers_new TO MainWagers;
+✨✨✨✨✨
+👉 切換完成後，將 MainWagers_old 剩餘的最新幾秒/幾分鐘資料補進新表
+
+
+3. 主鍵與索引限制 (Primary Key & Unique Key)
+硬性限制： MySQL 規定，Partition Key（例如 created_at）必須包含在表上的所有 Primary Key 和 Unique Key 中。
+👉 如果目前的 Primary Key 只是 id 或 wager_id，必須先改為複合主鍵 (id, created_at)，否則建 Partition 會直接報錯 (ERROR 1503)
+```
+
+## 未建立 partition 刪除大量資料注意事項
+❗ DELETE FROM MainWagers WHERE created_at <= '2026-08-01 00:00:00' 刪除 2,700 萬筆資料 是絕對禁止的危險操作
+👉 長鎖表與 Lock Wait Timeout：持續鎖定大量的索引頁面，導致線上的遊戲寫入與查詢全部被卡死
+👉 Buffer Pool 被污染與 Disk IOPS 爆表：載入巨量 Undo/Redo Log 頁面，把快取中的熱資料全洗掉
+👉 刪除後不會釋放硬碟空間：InnoDB 刪除資料後只會在 Data Page 留下標記（Fragmentation），實體磁碟容量不會還給 GCP，表格產生了巨大的碎片（Space Fragmentation）
+❗ 千萬不要在離峰時間隨意執行 OPTIMIZE TABLE MainWagers;（這會觸發全表 Copy 重建並強行鎖表數小時），建議配合「影子表（Shadow Table）建 Partition」 流程，建立新分區表並將剩餘資料移過去後，直接 DROP TABLE MainWagers_old，實體磁碟容量就會一次性全部釋放回來
+
+✨ 使用 Chunking Batch Delete（主鍵切區分批刪除），配合 sleep 讓資料庫有喘息的時間
+
+``` text
+DELIMITER //
+
+CREATE PROCEDURE BatchDeleteOldWagers()
+BEGIN
+    DECLARE rows_affected INT DEFAULT 1;
+    
+    -- 每次刪除 5,000 筆，直到找不到符合條件的資料
+    WHILE rows_affected > 0 DO
+        DELETE FROM MainWagers 
+        WHERE created_at <= '2026-08-01 00:00:00' 
+        LIMIT 5000;
+        
+        SET rows_affected = ROW_COUNT();
+        
+        -- 關鍵：暫停 0.2 秒，讓 Master 把 binlog 寫入並讓 Slave 消化同步
+        DO SLEEP(0.2);
+    END WHILE;
+END //
+
+DELIMITER ;
+
+-- 執行刪除程序
+CALL BatchDeleteOldWagers();
+
+-- 完成後刪除預存程序
+DROP PROCEDURE IF EXISTS BatchDeleteOldWagers;
+```
+
+🎯 為什麼 LIMIT 5000
+5,000 筆是一個平衡點（鎖定時間短、Undo Log 生成少、Slave 同步順暢）。如果 created_at 上有索引，5,000 筆的刪除耗時會在幾毫秒到數十毫秒內完成

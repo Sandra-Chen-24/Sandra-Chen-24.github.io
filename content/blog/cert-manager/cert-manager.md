@@ -91,8 +91,32 @@ curl -I http://aaa.bbb.com
 -> HTTP/1.0 200 OK：代表 Port 80 通暢
 
 # 執行獨立驗證申請
+## 驗證挑戰類型:HTTP-01，不支援萬用字元（*.example.com），只能申請明確的主機/子網域名稱，需要占用 80
+## 未指定 --config-dir 與 --cert-name，使用預設設定目錄（通常為 /etc/letsencrypt），憑證名稱預設為第一個 -d（aaa.bbb.com）
 sudo certbot certonly --standalone -d aaa.bbb.com -m your-email@example.com
 
 # 查看該 pem 檔案的有效期限
 sudo openssl x509 -enddate -noout -in /etc/letsencrypt/live/aaa.bbb.com/fullchain.pem
 ```
+
+```text
+# 憑證申請
+## 驗證挑戰類型:DNS-01：透過 Cloudflare API 自動在 DNS 新增/移除 _acme-challenge TXT 紀錄驗證
+## 支援萬用字元憑證（如 -d "*.example.com"），不占用本機 80/443 埠號
+## 機器需能連上 Cloudflare API 與外部網路；不要求外部流量能直接打進這台機器的 80 埠號
+## 指定 --config-dir /data/ssl 與 --cert-name example.com
+certbot certonly \
+  --dns-cloudflare \
+  --dns-cloudflare-credentials /path/cloudflare.ini \
+  --config-dir /data/ssl \
+  --cert-name example.com \
+  -d "*.example.com" \
+  -d "example.com"
+```
+
+
+# 查詢 A 紀錄（IPv4）
+dig +short A example.com
+
+# 查詢 NS 紀錄（看目前由哪組 DNS 託管）
+dig +short NS example.com

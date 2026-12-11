@@ -98,3 +98,9 @@ db.test_collection.dropIndex({ age: 1 })
 ⚠️ 1：升序索引；-1：降序索引
 ```
 
+## 調大 mongodb pvc size
+
+```text
+# 先將現有的 PVC 擴容（確保磁碟已放大）
+kubectl patch pvc <mongodb的pvc名稱> -n <你的namespace> -p '{"spec":{"resources":{"requests":{"storage":"50Gi"}}}}'
+```
